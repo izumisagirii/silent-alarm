@@ -86,17 +86,11 @@ internal suspend fun AlarmAudioService.executeAlarmRoutine() {
                 preferredDevice = route.speakerDevice,
                 useAlarmAudio = true
             )
-            armAutoStop(settings.timeoutSeconds) {
-                Log.i(TAG, "Speaker auto-stop after ${settings.timeoutSeconds} s")
-                handleStop()
-            }
+            armStopTimer(settings.timeoutSeconds, "Speaker auto-stop")
         }
         AudioRouter.ResolvedAction.VIBRATE_ONLY -> {
             startRepeatingVibration()
-            armAutoStop(settings.timeoutSeconds) {
-                Log.i(TAG, "Vibrate auto-stop after ${settings.timeoutSeconds} s")
-                handleStop()
-            }
+            armStopTimer(settings.timeoutSeconds, "Vibrate auto-stop")
         }
     }
 }
@@ -154,8 +148,13 @@ internal suspend fun AlarmAudioService.handleEarphoneDisconnected() {
     // Unplugging starts a fresh no-earphone session: re-arm the timeout so
     // the alarm stops a full timeout after the unplug, and no second
     // fallback stage can trigger (the earphone fallback already happened).
-    armAutoStop(settings.timeoutSeconds) {
-        Log.i(TAG, "No-earphone session auto-stop after ${settings.timeoutSeconds} s")
+    armStopTimer(settings.timeoutSeconds, "No-earphone session auto-stop")
+}
+
+/** Arm the timeout that simply stops the session — the plain auto-stop case. */
+internal fun AlarmAudioService.armStopTimer(timeoutSeconds: Int, reason: String) {
+    armAutoStop(timeoutSeconds) {
+        Log.i(TAG, "$reason after $timeoutSeconds s")
         handleStop()
     }
 }
@@ -214,10 +213,7 @@ internal fun AlarmAudioService.fallbackToNoEarphone(
         }
     }
     postActiveNotification(action)
-    armAutoStop(timeoutSeconds) {
-        Log.i(TAG, "No-earphone fallback auto-stop after $timeoutSeconds s")
-        handleStop()
-    }
+    armStopTimer(timeoutSeconds, "No-earphone fallback auto-stop")
 }
 
 internal fun AlarmAudioService.playAudio(

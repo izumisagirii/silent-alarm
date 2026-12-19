@@ -89,6 +89,9 @@ class KeepAliveController private constructor(context: Context) {
     @Volatile
     private var watchdogRunning = false
 
+    @Volatile
+    private var tweaksApplied = false
+
     // ── Public API ───────────────────────────────────────────────────────
 
     /** Fire-and-forget wrapper used by the UI, tile, boot and service. */
@@ -114,8 +117,26 @@ class KeepAliveController private constructor(context: Context) {
      */
     suspend fun sync(hasEnabledAlarms: Boolean, startServiceNow: Boolean = true) {
         syncKeepAlive(hasEnabledAlarms, startServiceNow)
-        syncWatchdog(hasEnabledAlarms)
+        syncPrivileged(hasEnabledAlarms)
     }
+
+    /**
+     * Apply the one-shot anti-kill tweaks (deviceidle whitelist, standby
+     * bucket) through the privileged backend.
+     *
+     * Runs at most once per process unless [force] is set, so a toggle, a
+     * resume and a boot cannot each shell out for the same commands. A failed
+     * run is retried by the next caller.
+     */
+    suspend fun applyPrivilegedTweaks(force: Boolean = false): Boolean {
+        if (!force && tweaksApplied) return true
+        val applied = shellManager.applyAntiKillTweaks()
+        if (applied) tweaksApplied = true
+        return applied
+    }
+
+    /** Whether the anti-kill tweaks already succeeded in this process. */
+    val privilegedTweaksApplied: Boolean get() = tweaksApplied
 
     private suspend fun syncKeepAlive(hasEnabledAlarms: Boolean, startServiceNow: Boolean) {
         val keepAlive = preferences.keepAliveEnabled.first()
@@ -233,8 +254,13 @@ class KeepAliveController private constructor(context: Context) {
 
     // ── Watchdog (privileged layer) ──────────────────────────────────────
 
-    private suspend fun syncWatchdog(hasEnabledAlarms: Boolean) {
+    private suspend fun syncPrivileged(hasEnabledAlarms: Boolean) {
         val privileged = preferences.privilegedEnabled.first()
+        if (privileged) applyPrivilegedTweaks()
+        syncWatchdog(privileged, hasEnabledAlarms)
+    }
+
+    private suspend fun syncWatchdog(privileged: Boolean, hasEnabledAlarms: Boolean) {
         val shell = shellManager.current()
         // The loop restarts the service with `am start-foreground-service`,
         // which AMS only allows from root/system for a non-exported component.

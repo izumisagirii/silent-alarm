@@ -82,6 +82,7 @@ fun AlarmDashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val alarms by viewModel.alarms.collectAsStateWithLifecycle()
+    val alarmsLoaded by viewModel.alarmsLoaded.collectAsStateWithLifecycle()
     val showTimePicker by viewModel.showTimePicker.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     var pendingDeleteId by remember { mutableStateOf<String?>(null) }
@@ -183,11 +184,21 @@ fun AlarmDashboardScreen(
         }
     }
 
-    val showEmptyState = alarms.isEmpty() ||
-        (searchActive && searchQuery.isNotBlank() && visibleAlarms.isEmpty())
+    val showEmptyState = alarmsLoaded && (
+        alarms.isEmpty() ||
+            (searchActive && searchQuery.isNotBlank() && visibleAlarms.isEmpty())
+        )
 
+    // Only start the hide animation for an empty state that was really shown:
+    // on a cold start the list is briefly empty because it is still loading,
+    // and animating that away would insert a zero-height item for a frame.
+    var emptyStateShown by remember { mutableStateOf(false) }
     LaunchedEffect(showEmptyState) {
-        if (!showEmptyState) {
+        if (showEmptyState) {
+            emptyStateShown = true
+            emptyStateHiding = false
+        } else if (emptyStateShown) {
+            emptyStateShown = false
             emptyStateHiding = true
         }
     }
@@ -296,11 +307,7 @@ fun AlarmDashboardScreen(
                     },
                     onToggle = { viewModel.toggleAlarm(alarm.id, it) },
                     onEditTime = { viewModel.showEditTimePicker(alarm.id) },
-                    onToggleDay = { day ->
-                        val newDays = if (day in alarm.daysOfWeek)
-                            alarm.daysOfWeek - day else alarm.daysOfWeek + day
-                        viewModel.updateAlarm(alarm.copy(daysOfWeek = newDays))
-                    },
+                    onToggleDay = { day -> viewModel.toggleAlarmDay(alarm.id, day) },
                     formatTime = { viewModel.formatAlarmTime(alarm) },
                     formatSchedule = { viewModel.formatSchedule(alarm) },
                     timezoneText = viewModel.timezoneLabelForAlarm(alarm),

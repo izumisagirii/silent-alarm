@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -59,7 +60,16 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
 
     // ── Alarm List (from DataStore, sorted by time) ──────────────────────
 
+    /**
+     * Flips on the first DataStore emission. Until then the list is empty for
+     * "not read yet", not for "no alarms" — the dashboard must not flash the
+     * empty state while the alarms are still loading.
+     */
+    private val _alarmsLoaded = MutableStateFlow(false)
+    val alarmsLoaded: StateFlow<Boolean> = _alarmsLoaded.asStateFlow()
+
     val alarms: StateFlow<List<AlarmItem>> = preferences.getAlarms()
+        .onEach { _alarmsLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // ── Global Settings ──────────────────────────────────────────────────
@@ -139,8 +149,6 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
 
     private var editingAlarmId: String? = null
 
-    private var privilegedTweaksApplied = false
-
     // ── Init ──────────────────────────────────────────────────────────────
 
     init {
@@ -191,23 +199,21 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
         refreshStatusFlags()
 
         viewModelScope.launch {
-            if (privilegedEnabled.value && !privilegedTweaksApplied) {
-                try {
-                    val applied = withContext(Dispatchers.IO) {
-                        shellManager.applyAntiKillTweaks()
-                    }
-                    if (applied) {
-                        // Mark only after a confirmed success so a transient
-                        // failure can be retried on the next refresh.
-                        privilegedTweaksApplied = true
-                        _snackbarMessage.value = SnackbarEvent(msg(R.string.shizuku_activated))
-                    } else {
-                        Log.w(TAG, "Privileged anti-kill tweaks are not ready; will retry")
+            if (privilegedEnabled.value && !keepAliveController.privilegedTweaksApplied) {
+                val applied = try {
+                    withContext(Dispatchers.IO) {
+                        keepAliveController.applyPrivilegedTweaks()
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to apply privileged tweaks", e)
+                    false
+                }
+                if (applied) {
+                    _snackbarMessage.value = SnackbarEvent(msg(R.string.shizuku_activated))
+                } else {
+                    Log.w(TAG, "Privileged anti-kill tweaks are not ready; will retry")
                 }
             }
         }
@@ -299,6 +305,13 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Toggle one weekday; the read-modify-write happens inside DataStore. */
+    fun toggleAlarmDay(alarmId: String, day: Int) {
+        viewModelScope.launch {
+            applyAlarmChange { preferences.toggleAlarmDay(alarmId, day) }
+        }
+    }
+
     // ── Global Settings ──────────────────────────────────────────────────
 
     fun setEarphoneVolume(v: Int) { viewModelScope.launch { preferences.setEarphoneVolume(v) } }
@@ -339,7 +352,7 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
             if (enabled) {
                 val applied = try {
                     withContext(Dispatchers.IO) {
-                        shellManager.applyAntiKillTweaks()
+                        keepAliveController.applyPrivilegedTweaks(force = true)
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -353,7 +366,6 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
                     target = false
                     _snackbarMessage.value = SnackbarEvent(msg(R.string.privileged_apply_failed))
                 } else {
-                    privilegedTweaksApplied = true
                     _snackbarMessage.value = SnackbarEvent(msg(R.string.shizuku_activated))
                 }
             }

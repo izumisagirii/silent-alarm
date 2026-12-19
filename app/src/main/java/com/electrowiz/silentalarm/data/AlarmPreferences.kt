@@ -2,6 +2,7 @@ package com.electrowiz.silentalarm.data
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -296,6 +297,31 @@ class AlarmPreferences(private val context: Context) {
         }
     }
 
+    /**
+     * Toggle one weekday of one alarm.
+     *
+     * The read-modify-write happens inside the DataStore transaction, so two
+     * quick taps on different days cannot overwrite each other the way a
+     * whole-row replace built from a stale UI snapshot does.
+     */
+    suspend fun toggleAlarmDay(alarmId: String, day: Int) {
+        context.dataStore.edit { prefs ->
+            val alarms = parseAlarms(prefs[Keys.ALARMS_JSON] ?: "[]").map { alarm ->
+                if (alarm.id != alarmId) {
+                    alarm
+                } else {
+                    val days = if (day in alarm.daysOfWeek) {
+                        alarm.daysOfWeek - day
+                    } else {
+                        alarm.daysOfWeek + day
+                    }
+                    alarm.copy(daysOfWeek = days)
+                }
+            }
+            prefs[Keys.ALARMS_JSON] = serializeAlarms(alarms)
+        }
+    }
+
     // ── Global Setting Writers ───────────────────────────────────────────
 
     suspend fun setEarphoneVolume(volume: Int) {
@@ -321,6 +347,7 @@ class AlarmPreferences(private val context: Context) {
      * can read it after reboot. Applies to all alarms.
      */
     suspend fun setGlobalRingtoneUri(uri: Uri) {
+        val previous = data.first()[Keys.GLOBAL_RINGTONE_URI]
         try {
             context.contentResolver.takePersistableUriPermission(
                 uri,
@@ -329,6 +356,17 @@ class AlarmPreferences(private val context: Context) {
         } catch (_: Exception) {
             // Some content URIs can't grant a persistable permission; the
             // in-session read still works, it just won't survive a reboot.
+        }
+        if (!previous.isNullOrBlank() && previous != uri.toString()) {
+            // Persisted grants are a capped per-app quota. Leaking one per
+            // change eventually makes takePersistableUriPermission throw for
+            // the new URI, and the ringtone then stops working after a reboot.
+            runCatching {
+                context.contentResolver.releasePersistableUriPermission(
+                    previous.toUri(),
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
         }
         context.dataStore.edit { prefs ->
             prefs[Keys.GLOBAL_RINGTONE_URI] = uri.toString()

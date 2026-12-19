@@ -90,7 +90,10 @@ class AlarmTileService : TileService() {
                 }
                 val newState = !alarms.any { it.enabled }
                 preferences.setAllEnabled(newState)
-                val updated = alarms.map { it.copy(enabled = newState) }
+                // Reconcile what is stored now, not the snapshot read above: an
+                // alarm the UI added in between is enabled by the atomic write
+                // but would never be scheduled.
+                val updated = preferences.getAlarms().first()
                 AlarmScheduler(this@AlarmTileService).reconcile(updated)
                 KeepAliveController.get(this@AlarmTileService)
                     .syncAsync(updated.any { it.enabled })

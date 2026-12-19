@@ -6,12 +6,12 @@ import android.content.Intent
 import android.util.Log
 import com.electrowiz.silentalarm.data.AlarmPreferences
 import com.electrowiz.silentalarm.data.AlarmScheduler
-import com.electrowiz.silentalarm.daemon.ShellManager
 import com.electrowiz.silentalarm.keepalive.KeepAliveController
 import com.electrowiz.silentalarm.util.AlarmDiagnostics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -45,8 +45,9 @@ class BootReceiver : BroadcastReceiver() {
     private fun process(context: Context, isBoot: Boolean, action: String?) {
         Log.i(TAG, if (isBoot) "Boot completed — re-scheduling alarms" else "Time changed — re-scheduling alarms")
         val pending = goAsync()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        scope.launch {
             try {
                 val preferences = AlarmPreferences(context)
                 val scheduler = AlarmScheduler(context)
@@ -75,28 +76,23 @@ class BootReceiver : BroadcastReceiver() {
                 )
 
                 if (isBoot) {
-                    val shellManager = ShellManager.get(context)
-                    val keepAlive = KeepAliveController.get(context)
-
                     // Restore the optional keep-alive layer without starting the
                     // FGS directly (Android 15+ blocks mediaPlayback FGS starts
                     // from BOOT_COMPLETED; the recovery alarm starts it shortly).
-                    keepAlive.sync(
+                    // Fire-and-forget on the controller's own scope: probing su /
+                    // Shizuku and arming the watchdog can take seconds, and a
+                    // broadcast only has ~10s before it counts as stuck. The
+                    // controller also owns the anti-kill tweaks from here on.
+                    KeepAliveController.get(context).syncAsync(
                         hasEnabledAlarms = alarms.any { it.enabled },
                         startServiceNow = false
                     )
-
-                    if (preferences.privilegedEnabled.first() &&
-                        shellManager.current() != null
-                    ) {
-                        shellManager.applyAntiKillTweaks()
-                        Log.i(TAG, "Privileged anti-kill tweaks applied")
-                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, if (isBoot) "Boot processing failed" else "Time-change processing failed", e)
             } finally {
                 pending.finish()
+                scope.cancel()
             }
         }
     }
