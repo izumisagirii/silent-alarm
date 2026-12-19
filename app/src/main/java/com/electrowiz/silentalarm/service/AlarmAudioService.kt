@@ -68,6 +68,10 @@ class AlarmAudioService : Service() {
     companion object {
         private const val TAG = "AlarmAudioService"
 
+        /** Volume snapshots written before a session overrides a stream. */
+        private const val VOLUME_GUARD_PREFS = "alarm_volume_guard"
+        private const val VOLUME_SNAPSHOT_PREFIX = "stream_"
+
         /**
          * Process-local playback activity signal for the UI (stop button
          * state). Service and UI share one process. After process death the
@@ -105,6 +109,51 @@ class AlarmAudioService : Service() {
 
     /** Claim the playback session for the event being dispatched. */
     internal fun claimSession(): Long = ++sessionToken
+
+    // ── Volume snapshots (survive a process kill mid-ring) ──────────────
+
+    internal fun persistVolumeSnapshot(stream: Int, volume: Int) {
+        getSharedPreferences(VOLUME_GUARD_PREFS, MODE_PRIVATE)
+            .edit()
+            .putInt(VOLUME_SNAPSHOT_PREFIX + stream, volume)
+            .apply()
+    }
+
+    internal fun clearPersistedVolumeSnapshot(stream: Int) {
+        getSharedPreferences(VOLUME_GUARD_PREFS, MODE_PRIVATE)
+            .edit()
+            .remove(VOLUME_SNAPSHOT_PREFIX + stream)
+            .apply()
+    }
+
+    internal fun clearPersistedVolumeSnapshots() {
+        getSharedPreferences(VOLUME_GUARD_PREFS, MODE_PRIVATE).edit().clear().apply()
+    }
+
+    /**
+     * Put back the volumes a killed session left behind.
+     *
+     * Snapshots are written before a session overrides a stream and cleared on
+     * every normal teardown, so anything still stored at startup means the
+     * process died mid-ring. Without this the stream stays at the alarm level
+     * and the next session would snapshot that wrong value as the "original".
+     */
+    private fun restorePersistedVolumeSnapshots() {
+        val prefs = getSharedPreferences(VOLUME_GUARD_PREFS, MODE_PRIVATE)
+        val keys = prefs.all.keys.filter { it.startsWith(VOLUME_SNAPSHOT_PREFIX) }
+        if (keys.isEmpty()) return
+        keys.forEach { key ->
+            val stream = key.removePrefix(VOLUME_SNAPSHOT_PREFIX).toIntOrNull() ?: return@forEach
+            val volume = prefs.getInt(key, -1)
+            if (volume >= 0) audioManager.setStreamVolume(stream, volume, 0)
+        }
+        prefs.edit().clear().apply()
+        AlarmDiagnostics.log(
+            this,
+            "volume_restored_after_kill",
+            mapOf("streams" to keys.size)
+        )
+    }
 
     /**
      * Post the active ringing notification reflecting the actual playback
@@ -176,6 +225,7 @@ class AlarmAudioService : Service() {
         super.onCreate()
         serviceAlive.value = true
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+        restorePersistedVolumeSnapshots()
         audioRouter = AudioRouter(audioManager)
         preferences = AlarmPreferences(this)
         scheduler = AlarmScheduler(this)
@@ -296,11 +346,7 @@ class AlarmAudioService : Service() {
         serviceScope.cancel()
         serviceAlive.value = false
         updatePlaybackState(PlaybackState.Idle)
-        releaseMediaPlayer()
-        releaseVibrator()
-        releaseWakeLock()
-        releaseAudioFocus()
-        restoreVolume()
+        releasePlaybackResources()
         Log.i(TAG, "Service destroyed — all resources released")
         super.onDestroy()
     }
@@ -520,12 +566,7 @@ class AlarmAudioService : Service() {
                 autoStopJob?.cancel(); autoStopJob = null
                 idleRefreshJob?.cancel(); idleRefreshJob = null
                 updatePlaybackState(PlaybackState.Snoozing(current.alarmId))
-                activeAction = null
-                releaseMediaPlayer()
-                releaseVibrator()
-                releaseWakeLock()
-                releaseAudioFocus()
-                restoreVolume()
+                releasePlaybackResources()
             }
             is PlaybackState.Snoozing -> Log.i(TAG, "Snooze refreshed")
             PlaybackState.Idle -> {
@@ -629,12 +670,7 @@ class AlarmAudioService : Service() {
 
         val ringing = state as? PlaybackState.Ringing
         updatePlaybackState(PlaybackState.Idle)
-        activeAction = null
-        releaseMediaPlayer()
-        releaseVibrator()
-        releaseWakeLock()
-        releaseAudioFocus()
-        restoreVolume()
+        releasePlaybackResources()
 
         // Best-effort bookkeeping. A DataStore/notification failure must never
         // leave the ringing FGS notification stranded on screen, so the

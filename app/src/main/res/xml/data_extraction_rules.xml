@@ -4,10 +4,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="datastore/alarm_settings.preferences_pb" />
-        <exclude domain="file" path="logs/" />
+        <exclude domain="file" path="diagnostics/" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="datastore/alarm_settings.preferences_pb" />
-        <exclude domain="file" path="logs/" />
+        <exclude domain="file" path="diagnostics/" />
     </device-transfer>
 </data-extraction-rules>

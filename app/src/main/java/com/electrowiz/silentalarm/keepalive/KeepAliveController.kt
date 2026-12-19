@@ -236,14 +236,26 @@ class KeepAliveController private constructor(context: Context) {
     private suspend fun syncWatchdog(hasEnabledAlarms: Boolean) {
         val privileged = preferences.privilegedEnabled.first()
         val shell = shellManager.current()
+        // The loop restarts the service with `am start-foreground-service`,
+        // which AMS only allows from root/system for a non-exported component.
+        // A Shizuku backend running as the adb uid can never do it, so the
+        // watchdog is not started there instead of failing silently every 20 s.
+        val rootShell = if (shell != null && shell.runsAsRoot()) shell else null
         watchdogMutex.withLock {
-            val shouldRun = privileged && hasEnabledAlarms && shell != null
-            if (shouldRun && !watchdogRunning) {
-                watchdogRunning = startWatchdogLocked(shell)
+            val shouldRun = privileged && hasEnabledAlarms && rootShell != null
+            if (shouldRun && !watchdogRunning && rootShell != null) {
+                watchdogRunning = startWatchdogLocked(rootShell)
             } else if (!shouldRun && watchdogRunning) {
                 // Only clear the flag when pkill actually succeeded (or there
                 // was no way to run it); otherwise a future sync must retry.
                 watchdogRunning = !stopWatchdogLocked(shell)
+            } else if (privileged && hasEnabledAlarms && shell != null && rootShell == null) {
+                Log.i(TAG, "Watchdog skipped — privileged backend does not run as root")
+                AlarmDiagnostics.log(
+                    appContext,
+                    "watchdog_skipped",
+                    mapOf("reason" to "backend_not_root")
+                )
             }
         }
     }

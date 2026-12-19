@@ -41,6 +41,7 @@ internal fun ProcessKeepingCard(
     privilegedEnabled: Boolean,
     onPrivilegedChange: (Boolean) -> Unit,
     shellReady: Boolean,
+    watchdogAvailable: Boolean = true,
     shizukuPermissionNeeded: Boolean,
     onRequestPrivilegedPermission: () -> Unit,
     modifier: Modifier = Modifier
@@ -121,6 +122,8 @@ internal fun ProcessKeepingCard(
                 label = stringResource(R.string.shizuku),
                 ok = shellReady,
                 statusText = when {
+                    shellReady && !watchdogAvailable ->
+                        stringResource(R.string.shizuku_connected_no_watchdog)
                     shellReady -> stringResource(R.string.shizuku_connected)
                     shizukuPermissionNeeded ->
                         stringResource(R.string.shizuku_waiting_permission)

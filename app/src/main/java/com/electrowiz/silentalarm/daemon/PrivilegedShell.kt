@@ -61,6 +61,16 @@ interface PrivilegedShell {
      */
     suspend fun execute(command: String): ShellResult?
 
+    /**
+     * Whether commands run as root (uid 0).
+     *
+     * `am` may only start a non-exported component from root or system, so a
+     * backend running as the adb uid (Shizuku in adb mode) can apply the
+     * one-shot anti-kill tweaks but can never restart the service. Callers use
+     * this to avoid claiming a watchdog that cannot work.
+     */
+    suspend fun runsAsRoot(): Boolean
+
     /** Non-blocking UI hook for backends that need user consent. */
     fun requestPermissionIfNeeded() {}
 }
@@ -84,15 +94,23 @@ class SuShell internal constructor() : PrivilegedShell {
     @Volatile
     private var available = false
 
+    @Volatile
+    private var rootUid = false
+
     override suspend fun isAvailable(): Boolean = withContext(Dispatchers.IO) {
         if (!probed) {
-            available = probe()
+            probe()
             probed = true
         }
         available
     }
 
     override suspend fun isPermitted(): Boolean = isAvailable()
+
+    override suspend fun runsAsRoot(): Boolean = withContext(Dispatchers.IO) {
+        isAvailable()
+        rootUid
+    }
 
     override suspend fun execute(command: String): ShellResult? = withContext(Dispatchers.IO) {
         val process = try {
@@ -135,21 +153,23 @@ class SuShell internal constructor() : PrivilegedShell {
         }
     }
 
-    private fun probe(): Boolean {
+    private fun probe() {
         val process = try {
-            Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
+            Runtime.getRuntime().exec(arrayOf("su", "-c", "id -u"))
         } catch (e: IOException) {
-            return false
+            return
         }
-        return try {
+        try {
             val finished = process.waitFor(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             if (!finished) {
                 process.destroyForcibly()
-                return false
+                return
             }
-            process.exitValue() == 0
+            val uid = process.inputStream.bufferedReader().readText().trim()
+            available = process.exitValue() == 0
+            rootUid = uid == "0"
         } catch (e: Exception) {
-            false
+            Log.w(TAG, "su probe failed: ${e.message}")
         } finally {
             if (process.isAlive) process.destroy()
         }
@@ -191,6 +211,12 @@ class ShizukuShell internal constructor(context: Context) : PrivilegedShell {
     /** Serializes bind/transact/unbind sequences. */
     private val commandMutex = Mutex()
 
+    @Volatile
+    private var rootProbed = false
+
+    @Volatile
+    private var rootUid = false
+
     override suspend fun isAvailable(): Boolean =
         try {
             Shizuku.pingBinder()
@@ -205,6 +231,17 @@ class ShizukuShell internal constructor(context: Context) : PrivilegedShell {
         } catch (e: Exception) {
             false
         }
+
+    override suspend fun runsAsRoot(): Boolean {
+        if (!rootProbed) {
+            // Shizuku runs its UserService with the uid of the Shizuku process
+            // itself: 0 when started from root, 2000 in adb mode.
+            val result = runCatching { execute("id -u") }.getOrNull()
+            rootUid = result?.output?.trim() == "0"
+            rootProbed = true
+        }
+        return rootUid
+    }
 
     override fun requestPermissionIfNeeded() {
         val permitted = try {

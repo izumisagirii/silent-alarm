@@ -108,6 +108,14 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
     private val _shizukuPermissionNeeded = MutableStateFlow(false)
     val shizukuPermissionNeeded: StateFlow<Boolean> = _shizukuPermissionNeeded.asStateFlow()
 
+    /**
+     * Whether the privileged backend can run the watchdog loop. `am` may only
+     * start a non-exported component from root, so an adb-uid Shizuku backend
+     * gets the one-shot anti-kill tweaks and nothing else.
+     */
+    private val _watchdogAvailable = MutableStateFlow(false)
+    val watchdogAvailable: StateFlow<Boolean> = _watchdogAvailable.asStateFlow()
+
     /** Whether notifications can be posted (POST_NOTIFICATIONS on 13+, always true before). */
     private val _notificationsAllowed = MutableStateFlow(notificationsAllowed())
     val notificationsAllowed: StateFlow<Boolean> = _notificationsAllowed.asStateFlow()
@@ -160,6 +168,9 @@ class AlarmViewModel(application: Application) : AndroidViewModel(application) {
                 status == ShellManager.ShellStatus.SHIZUKU_READY
             _shizukuPermissionNeeded.value =
                 status == ShellManager.ShellStatus.SHIZUKU_NEEDS_PERMISSION
+            _watchdogAvailable.value = withContext(Dispatchers.IO) {
+                shellManager.current()?.runsAsRoot() == true
+            }
         }
 
         // AlarmManager deletes exact alarms when the permission is revoked, so

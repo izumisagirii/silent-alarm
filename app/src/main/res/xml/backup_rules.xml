@@ -3,5 +3,5 @@
      Preferences DataStore lives under files/datastore/. -->
 <full-backup-content>
     <exclude domain="file" path="datastore/alarm_settings.preferences_pb" />
-    <exclude domain="file" path="logs/" />
+    <exclude domain="file" path="diagnostics/" />
 </full-backup-content>

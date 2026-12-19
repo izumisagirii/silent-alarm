@@ -136,6 +136,7 @@ fun AlarmDashboardScreen(
     val keepAliveEnabled by viewModel.keepAliveEnabled.collectAsStateWithLifecycle()
     val privilegedEnabled by viewModel.privilegedEnabled.collectAsStateWithLifecycle()
     val shellReady by viewModel.shellReady.collectAsStateWithLifecycle()
+    val watchdogAvailable by viewModel.watchdogAvailable.collectAsStateWithLifecycle()
     val shizukuPermissionNeeded by viewModel.shizukuPermissionNeeded.collectAsStateWithLifecycle()
     val exactAlarmAllowed by viewModel.exactAlarmAllowed.collectAsStateWithLifecycle()
     val batteryOptimizationIgnored by viewModel.batteryOptimizationIgnored.collectAsStateWithLifecycle()
@@ -360,6 +361,7 @@ fun AlarmDashboardScreen(
                     privilegedEnabled = privilegedEnabled,
                     onPrivilegedChange = viewModel::setPrivilegedEnabled,
                     shellReady = shellReady,
+                    watchdogAvailable = watchdogAvailable,
                     shizukuPermissionNeeded = shizukuPermissionNeeded,
                     onRequestPrivilegedPermission = viewModel::requestPrivilegedPermission,
                     modifier = itemAnim()

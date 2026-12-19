@@ -53,6 +53,7 @@
     <string name="exact_alarm_request">Enable</string>
     <string name="shizuku">Shizuku</string>
     <string name="shizuku_connected">Connected &amp; Authorized</string>
+    <string name="shizuku_connected_no_watchdog">Connected — anti-kill tweaks only (watchdog needs root)</string>
     <string name="shizuku_waiting_permission">Waiting for permission</string>
     <string name="shizuku_not_installed">Not installed</string>
     <string name="shizuku_authorize">Authorize</string>

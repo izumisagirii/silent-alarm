@@ -69,7 +69,6 @@ internal suspend fun AlarmAudioService.executeAlarmRoutine() {
                 when (settings.timeoutAction) {
                     TimeoutAction.STOP -> handleStop()
                     TimeoutAction.FALLBACK -> {
-                        releaseMediaPlayer()
                         fallbackToNoEarphone(
                             uri = uri,
                             speakerVol = settings.speakerVolume,
@@ -131,10 +130,8 @@ internal suspend fun AlarmAudioService.handleEarphoneDisconnected() {
     val settings = preferences.snapshot()
     val uri = resolveRingtoneUri(settings.globalRingtoneUri)
 
-    releaseMediaPlayer()
-    releaseAudioFocus()
     // Leaving earphone playback: restore the media volume immediately.
-    restoreVolume(AudioManager.STREAM_MUSIC)
+    endAudioSession(AudioManager.STREAM_MUSIC)
     val action = when (settings.noEarphoneAction) {
         NoEarphoneAction.VIBRATE_ONLY -> AudioRouter.ResolvedAction.VIBRATE_ONLY
         NoEarphoneAction.LOUDSPEAKER -> AudioRouter.ResolvedAction.PLAY_VIA_SPEAKER
@@ -188,9 +185,9 @@ internal fun AlarmAudioService.fallbackToNoEarphone(
     timeoutSeconds: Int
 ) {
     Log.i(TAG, "Fallback → no-earphone mode: $noEarphonePref")
-    // Leaving earphone playback: put the media volume back immediately so it
-    // is not left at the alarm level for the rest of the session.
-    restoreVolume(AudioManager.STREAM_MUSIC)
+    // Leaving earphone playback: drop the player, give the focus back and put
+    // the media volume where it was. The speaker branch re-requests focus.
+    endAudioSession(AudioManager.STREAM_MUSIC)
     val action = when (noEarphonePref) {
         NoEarphoneAction.VIBRATE_ONLY -> AudioRouter.ResolvedAction.VIBRATE_ONLY
         NoEarphoneAction.LOUDSPEAKER -> AudioRouter.ResolvedAction.PLAY_VIA_SPEAKER
@@ -529,6 +526,33 @@ internal fun AlarmAudioService.startRepeatingVibration() {
 }
 
 /**
+ * Leave the audio half of a session: drop the player, hand the audio focus
+ * back and put the stream volume where it was.
+ *
+ * Every path that stops playing audio goes through here, so a focus release can
+ * no longer be forgotten on one of them (the vibration fallback used to keep
+ * holding USAGE_MEDIA focus for the rest of the session).
+ *
+ * @param stream restore a single stream only, or null to restore every stream
+ * the session overrode.
+ */
+internal fun AlarmAudioService.endAudioSession(stream: Int? = null) {
+    releaseMediaPlayer()
+    releaseAudioFocus()
+    restoreVolume(stream)
+}
+
+/** Release every resource a playback session owns. */
+internal fun AlarmAudioService.releasePlaybackResources() {
+    activeAction = null
+    releaseMediaPlayer()
+    releaseVibrator()
+    releaseWakeLock()
+    releaseAudioFocus()
+    restoreVolume()
+}
+
+/**
  * Release every resource owned by the current playback session before a new
  * trigger replaces it. Keeps overlapping triggers (two alarms at the same
  * minute, or Test while ringing) from mixing audio, vibration and volumes.
@@ -536,12 +560,7 @@ internal fun AlarmAudioService.startRepeatingVibration() {
 internal fun AlarmAudioService.teardownPlaybackSession() {
     autoStopJob?.cancel(); autoStopJob = null
     volumeFadeJob?.cancel(); volumeFadeJob = null
-    activeAction = null
-    releaseMediaPlayer()
-    releaseVibrator()
-    releaseWakeLock()
-    releaseAudioFocus()
-    restoreVolume()
+    releasePlaybackResources()
 }
 
 internal fun AlarmAudioService.acquireWakeLock() {
@@ -583,7 +602,12 @@ internal fun AlarmAudioService.setAlarmVolume(volumePercent: Int, useAlarmAudio:
     val stream = if (useAlarmAudio) AudioManager.STREAM_ALARM else AudioManager.STREAM_MUSIC
     val max = audioManager.getStreamMaxVolume(stream)
     if (stream !in previousVolumes) {
-        previousVolumes[stream] = audioManager.getStreamVolume(stream)
+        val current = audioManager.getStreamVolume(stream)
+        previousVolumes[stream] = current
+        // Survive a process kill: without this the stream stays at the alarm
+        // level and the next session snapshots that wrong value as the
+        // "original" one.
+        persistVolumeSnapshot(stream, current)
     }
     val target = (max * volumePercent / 100).coerceIn(0, max)
     audioManager.setStreamVolume(stream, target, 0)
@@ -633,8 +657,10 @@ internal fun AlarmAudioService.restoreVolume(stream: Int? = null) {
             audioManager.setStreamVolume(s, volume, 0)
         }
         previousVolumes.clear()
+        clearPersistedVolumeSnapshots()
     } else {
         val volume = previousVolumes.remove(stream) ?: return
         audioManager.setStreamVolume(stream, volume, 0)
+        clearPersistedVolumeSnapshot(stream)
     }
 }
