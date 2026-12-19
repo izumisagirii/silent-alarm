@@ -6,7 +6,7 @@ SilentAlarm plays alarms through earphones (wired / BT / USB), with vibrate-only
 
 ## Screenshot
 
-<img src="./pic/sc1.png" width="300" alt="Screenshot">  <img src="./pic/sc2.png" width="300" alt="Screenshot">
+<img src="./pic/screenshot.png" width="900" alt="Screenshot">
 
 ## Features
 

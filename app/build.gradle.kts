@@ -18,15 +18,31 @@ android {
         versionCode = 2
         versionName = "2.1"
 
-        // 64-bit ABIs only. The sole native library (Compose graphics path)
-        // doesn't need 32-bit support; armeabi-v7a / x86 devices can't install.
+        // arm64 only for release-size savings: the sole native library
+        // (Compose graphics path) is ~10 KB, and x86_64 is only for emulators.
+        // 32-bit and x86 devices can't install.
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    val releaseKeystore = System.getenv("KEYSTORE_PATH")
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         release {
+            if (releaseKeystore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
