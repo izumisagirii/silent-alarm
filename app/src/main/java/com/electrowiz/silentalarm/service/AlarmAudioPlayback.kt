@@ -165,9 +165,19 @@ internal suspend fun AlarmAudioService.handleEarphoneDisconnected() {
 
 internal fun AlarmAudioService.armAutoStop(timeoutSeconds: Int, onTimeout: suspend () -> Unit) {
     autoStopJob?.cancel()
+    val armedToken = sessionToken
     autoStopJob = serviceScope.launch {
         delay(timeoutSeconds * 1000L)
-        playbackMutex.withLock { onTimeout() }
+        // Clear the handle before running the body: the teardown it triggers
+        // cancels autoStopJob, which would otherwise cancel the very coroutine
+        // that is tearing the session down — leaving the alarm ringing forever.
+        autoStopJob = null
+        playbackMutex.withLock {
+            // A newer trigger or a stop owns the session by now; this session's
+            // timer must not tear down somebody else's playback.
+            if (armedToken != sessionToken) return@withLock
+            onTimeout()
+        }
     }
 }
 
@@ -291,6 +301,7 @@ internal fun AlarmAudioService.playAudio(
 
     try {
         player.reset()
+        pausedByFocusLoss = false
         configurePlayer(player, preferredDevice, useAlarmAudio)
         player.setDataSource(this, silentUri)
         player.prepareAsync()
@@ -384,6 +395,7 @@ internal fun AlarmAudioService.playLoopingOnPlayer(
 
     try {
         player.reset()
+        pausedByFocusLoss = false
         configurePlayer(player, preferredDevice, useAlarmAudio)
         player.setDataSource(this, uri)
         player.isLooping = true
@@ -428,32 +440,56 @@ internal fun AlarmAudioService.requestAudioFocus(useAlarmAudio: Boolean) {
         .setAudioAttributes(AudioAttributes.Builder()
             .setUsage(usage)
             .setContentType(contentType).build())
-        .setAcceptsDelayedFocusGain(true)
+        // An alarm has to sound now. A delayed grant would oblige us to hold
+        // playback back until GAIN arrives, i.e. to stay silent for the whole
+        // timeout window — so never accept one.
+        .setAcceptsDelayedFocusGain(false)
         .setWillPauseWhenDucked(true)
         .setOnAudioFocusChangeListener { change ->
             serviceScope.launch {
-                playbackMutex.withLock {
-                    when (change) {
-                        // Permanent loss pauses instead of stopping: navigation
-                        // or assistant ducking must not kill the whole alarm.
-                        // The auto-stop timeout still bounds the session, and
-                        // GAIN below resumes playback.
-                        AudioManager.AUDIOFOCUS_LOSS,
-                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
-                            if (state is AlarmAudioService.PlaybackState.Ringing) mediaPlayer?.pause()
-                        AudioManager.AUDIOFOCUS_GAIN ->
-                            if (state is AlarmAudioService.PlaybackState.Ringing) mediaPlayer?.start()
-                    }
-                }
+                playbackMutex.withLock { handleAudioFocusChange(change) }
             }
         }.build()
     audioFocusRequest = req
     val focusResult = audioManager.requestAudioFocus(req)
-    if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
-        Log.i(TAG, "Audio focus delayed — playback starts on GAIN")
-    } else if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_FAILED) {
+    if (focusResult == AudioManager.AUDIOFOCUS_REQUEST_FAILED) {
         Log.w(TAG, "Audio focus request failed — playing anyway")
+    }
+}
+
+/**
+ * Apply an audio-focus change to the current player.
+ *
+ * Only acts on a player that really is in the state the transition needs.
+ * Pausing or starting a player that is still preparing — the 500 ms silent
+ * warm-up, or the reset→prepareAsync of the ringtone — throws
+ * IllegalStateException, and an uncaught throw here takes the whole process
+ * down in the middle of an alarm.
+ */
+internal fun AlarmAudioService.handleAudioFocusChange(change: Int) {
+    if (state !is AlarmAudioService.PlaybackState.Ringing) return
+    val player = mediaPlayer ?: return
+    when (change) {
+        // Permanent loss pauses instead of stopping: navigation or assistant
+        // ducking must not kill the whole alarm. The auto-stop timeout still
+        // bounds the session, and GAIN below resumes playback.
+        AudioManager.AUDIOFOCUS_LOSS,
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+            if (player.isPlaying) {
+                player.pause()
+                pausedByFocusLoss = true
+            }
+        }
+        AudioManager.AUDIOFOCUS_GAIN -> {
+            // Resume only what a focus loss paused. A GAIN that lands while the
+            // player is preparing — or after a fresh player replaced it — must
+            // not call start().
+            if (pausedByFocusLoss) {
+                pausedByFocusLoss = false
+                player.start()
+            }
+        }
     }
 }
 
@@ -520,6 +556,7 @@ internal fun AlarmAudioService.releaseMediaPlayer() {
     unregisterAudioBecomingNoisy()
     val player = mediaPlayer
     mediaPlayer = null
+    pausedByFocusLoss = false
     if (player != null) {
         runCatching { player.stop() }
         runCatching { player.reset() }

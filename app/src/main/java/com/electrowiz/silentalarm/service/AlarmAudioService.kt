@@ -103,6 +103,9 @@ class AlarmAudioService : Service() {
         }
     }
 
+    /** Claim the playback session for the event being dispatched. */
+    internal fun claimSession(): Long = ++sessionToken
+
     /**
      * Post the active ringing notification reflecting the actual playback
      * mode. A null action falls back to the current audio route and is only
@@ -132,6 +135,8 @@ class AlarmAudioService : Service() {
 
     // ── Playback Resources ───────────────────────────────────────────────
     internal var mediaPlayer: MediaPlayer? = null
+    /** True while the current player sits paused because of an audio-focus loss. */
+    internal var pausedByFocusLoss = false
     internal var wakeLock: PowerManager.WakeLock? = null
     internal var vibrator: Vibrator? = null
     internal var audioFocusRequest: AudioFocusRequest? = null
@@ -141,6 +146,19 @@ class AlarmAudioService : Service() {
     private var snoozeJob: Job? = null
     private var triggerJob: Job? = null
     private var postAlarmJob: Job? = null
+
+    /**
+     * Session token. Every dispatch that claims or releases the playback
+     * session (trigger, snooze re-ring, stop) bumps it, and each handler
+     * carries the value it saw at dispatch time.
+     *
+     * A handler whose token is stale has been superseded: it still finishes its
+     * bookkeeping — disabling a one-shot, re-arming a recurring alarm — but
+     * must never touch playback resources or tear down the newer session.
+     * Cancelling the queued job instead would silently drop that bookkeeping
+     * and leave the alarm dead until the app is opened again.
+     */
+    internal var sessionToken = 0L
     internal val previousVolumes = mutableMapOf<Int, Int>()
     internal var state: PlaybackState = PlaybackState.Idle
     /** Resolved playback mode of the current ring session (drives the notification text). */
@@ -189,8 +207,10 @@ class AlarmAudioService : Service() {
                 // handler replaces it) or it was plain-started just to stop,
                 // in which case the handler decides whether to promote to
                 // the idle keep-alive.
-                triggerJob?.cancel()
-                triggerJob = null
+                // Claim the token synchronously so a trigger that is still
+                // queued behind this intent is superseded: it finishes its
+                // bookkeeping but never starts playing after a stop.
+                claimSession()
                 // Manual stop — no "alarm stopped" notification. That one is
                 // reserved for alarms the user missed (auto-timeout).
                 serviceScope.launch { playbackMutex.withLock { handleStop(notifyStopped = false) } }
@@ -209,7 +229,8 @@ class AlarmAudioService : Service() {
                 if (state == PlaybackState.Idle) {
                     startRinging(alarmId, reRing = true, runPostAlarm = false)
                 } else {
-                    serviceScope.launch { playbackMutex.withLock { handleSnoozeExpired() } }
+                    val token = claimSession()
+                    serviceScope.launch { playbackMutex.withLock { handleSnoozeExpired(token) } }
                 }
             }
 
@@ -230,6 +251,9 @@ class AlarmAudioService : Service() {
                     // FGS deadline, then either resume an interrupted ringing
                     // session or settle into idle keep-alive.
                     startForegroundCompat(notifications.buildIdleNotification(emptyList()))
+                    // Capture the token without claiming it: this path only
+                    // acts when nothing newer was dispatched in the meantime.
+                    val token = sessionToken
                     // cancelPendingSnooze = false: if the process died while
                     // snoozing, the AlarmManager-backed snooze-expiry alarm is
                     // still armed and must be left alone so it can resume
@@ -239,8 +263,8 @@ class AlarmAudioService : Service() {
                             // Re-check inside the lock: a trigger may have
                             // started while this coroutine was queued, and it
                             // must not tear down the ringing session.
-                            if (state == PlaybackState.Idle) {
-                                recoverInterruptedRingOrIdle()
+                            if (state == PlaybackState.Idle && token == sessionToken) {
+                                recoverInterruptedRingOrIdle(token)
                             }
                         }
                     }
@@ -288,13 +312,18 @@ class AlarmAudioService : Service() {
      * then run the trigger path on the playback mutex. Posting synchronously
      * satisfies the 5s foreground-service deadline and avoids the idle→active
      * same-ID replacement race seen on OEM ROMs.
+     *
+     * The session token is claimed here rather than cancelling an earlier
+     * trigger: two alarms scheduled for the same minute are dispatched
+     * back-to-back, and the earlier one must still run its post-alarm
+     * bookkeeping (see [handleTrigger]).
      */
     private fun startRinging(alarmId: String?, reRing: Boolean, runPostAlarm: Boolean) {
         idleRefreshJob?.cancel(); idleRefreshJob = null
         postActiveNotification(null)
-        triggerJob?.cancel()
+        val token = claimSession()
         triggerJob = serviceScope.launch {
-            playbackMutex.withLock { handleTrigger(alarmId, reRing, runPostAlarm) }
+            playbackMutex.withLock { handleTrigger(alarmId, reRing, runPostAlarm, token) }
         }
     }
 
@@ -304,11 +333,14 @@ class AlarmAudioService : Service() {
      * @param reRing true when this is a snooze re-ring: the alarm only needs
      * to still exist, because one-shot alarms auto-disable themselves at the
      * first trigger and are already disabled while snoozed.
+     * @param token session token captured at dispatch time; a stale token means
+     * a newer event owns the playback session.
      */
     private suspend fun handleTrigger(
         alarmId: String?,
         reRing: Boolean,
-        runPostAlarm: Boolean = !reRing
+        runPostAlarm: Boolean,
+        token: Long
     ) {
         // The alarm may have been deleted or disabled since it was armed
         // (e.g. process died between the delete write and the cancel).
@@ -320,7 +352,7 @@ class AlarmAudioService : Service() {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to validate alarm trigger for '$alarmId'", e)
-            if (state == PlaybackState.Idle) {
+            if (token == sessionToken && state == PlaybackState.Idle) {
                 transitionToIdle(showStoppedNotification = false)
             }
             return
@@ -334,9 +366,18 @@ class AlarmAudioService : Service() {
             Log.w(TAG, "Stale trigger for '$alarmId' — alarm no longer exists or is disabled")
             if (alarmId != null) scheduler.cancelAlarm(alarmId)
             // If another alarm is already ringing or snoozed, leave it alone.
-            if (state == PlaybackState.Idle) {
+            if (token == sessionToken && state == PlaybackState.Idle) {
                 transitionToIdle(showStoppedNotification = false)
             }
+            return
+        }
+
+        // Superseded while queued — a newer trigger, a recovery or a stop owns
+        // the session. The bookkeeping still has to run exactly once, otherwise
+        // a recurring alarm is never re-armed and a one-shot stays enabled.
+        if (token != sessionToken) {
+            Log.i(TAG, "Trigger for '$alarmId' superseded — running bookkeeping only")
+            if (runPostAlarm && alarmId != null) runPostAlarm(alarmId)
             return
         }
 
@@ -376,7 +417,9 @@ class AlarmAudioService : Service() {
             throw e
         } catch (e: Exception) {
             // Never leave the service "ringing" with no sound (e.g. a
-            // DataStore read fails): tear down into the idle keep-alive.
+            // DataStore read fails): tear down into the idle keep-alive —
+            // unless a newer event already took the session over, in which
+            // case its own teardown owns the resources.
             Log.e(TAG, "Alarm routine failed — stopping", e)
             AlarmDiagnostics.log(
                 this,
@@ -386,7 +429,9 @@ class AlarmAudioService : Service() {
                     "reason" to e.javaClass.simpleName
                 )
             )
-            transitionToIdle(showStoppedNotification = false)
+            if (token == sessionToken) {
+                transitionToIdle(showStoppedNotification = false)
+            }
         }
     }
 
@@ -404,8 +449,10 @@ class AlarmAudioService : Service() {
      * Called from the sticky/KEEP_ALIVE restart path while the mutex is held.
      * If a ringing session was persisted before process death, resume it;
      * otherwise fall through to the normal idle keep-alive transition.
+     *
+     * @param token session token captured when the recovery was dispatched.
      */
-    private suspend fun recoverInterruptedRingOrIdle() {
+    private suspend fun recoverInterruptedRingOrIdle(token: Long) {
         val pendingId = try {
             preferences.pendingResumeAlarmId()
         } catch (e: CancellationException) {
@@ -424,11 +471,18 @@ class AlarmAudioService : Service() {
             false
         })
 
+        // A trigger dispatched while these reads were suspended owns the
+        // session now; resuming here would clobber it.
+        if (token != sessionToken) {
+            Log.i(TAG, "Interrupted-ring recovery superseded by a newer event")
+            return
+        }
+
         if (canResume) {
             val id = pendingId ?: return
             Log.i(TAG, "Resuming interrupted ringing session for '$id'")
             postActiveNotification(null)
-            handleTrigger(id, reRing = true, runPostAlarm = true)
+            handleTrigger(id, reRing = true, runPostAlarm = true, token = claimSession())
         } else {
             if (pendingId != null) {
                 Log.w(TAG, "Pending resume alarm '$pendingId' no longer exists — clearing")
@@ -496,7 +550,7 @@ class AlarmAudioService : Service() {
     }
 
     /** Snooze delay elapsed — resume ringing with a fresh auto-stop timer. */
-    private suspend fun handleSnoozeExpired() {
+    private suspend fun handleSnoozeExpired(token: Long) {
         val snoozing = state as? PlaybackState.Snoozing ?: run {
             Log.w(TAG, "Snooze expiry without an active snooze — ignored")
             return
@@ -513,15 +567,20 @@ class AlarmAudioService : Service() {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Snooze re-ring failed — stopping", e)
-            transitionToIdle(showStoppedNotification = false)
+            if (token == sessionToken) {
+                transitionToIdle(showStoppedNotification = false)
+            }
         }
         // handlePostAlarm already ran at the original trigger — don't repeat it.
     }
 
     /**
      * Stop active playback (or snooze) and transition to idle keep-alive.
-     * Cancels an in-flight trigger routine so a stop that races a trigger
-     * still wins, exactly as before the state-machine refactor.
+     *
+     * The stop releases the session token instead of cancelling the trigger
+     * job: a trigger that is still queued behind this teardown is superseded
+     * (it completes its bookkeeping but never starts playing), so a stop that
+     * races a trigger still wins without dropping the re-arm.
      *
      * @param notifyStopped when true and the alarm was ringing, post the
      * one-shot "alarm stopped" notification. Manual stops pass false; auto
@@ -529,11 +588,7 @@ class AlarmAudioService : Service() {
      */
     internal suspend fun handleStop(notifyStopped: Boolean = true) {
         Log.i(TAG, "Alarm stopped — transitioning to idle keep-alive")
-        // Cancel an in-flight trigger routine (mid-setup or already playing)
-        // so a stop always wins. Note that a coroutine waiting to start also
-        // reports isActive=true, so this cancels queued triggers too — a
-        // stop that arrives after the trigger intent still wins.
-        if (triggerJob?.isActive == true) triggerJob?.cancel()
+        claimSession()
         transitionToIdle(
             showStoppedNotification = notifyStopped && state is PlaybackState.Ringing
         )
@@ -630,9 +685,18 @@ class AlarmAudioService : Service() {
         snoozeJob?.cancel(); snoozeJob = null
         if (scheduler.scheduleSnoozeExpiry(alarmId)) return
         if (scheduler.scheduleInexactSnoozeExpiry(alarmId)) return
+        val armedToken = sessionToken
         snoozeJob = serviceScope.launch {
             delay(AlarmScheduler.SNOOZE_DURATION_MS)
-            playbackMutex.withLock { handleSnoozeExpired() }
+            // Clear the handle before running the body: the teardown it can
+            // trigger cancels snoozeJob, which would otherwise cancel the very
+            // coroutine that is tearing the session down.
+            snoozeJob = null
+            playbackMutex.withLock {
+                // A newer trigger or a stop owns the session by now.
+                if (armedToken != sessionToken) return@withLock
+                handleSnoozeExpired(claimSession())
+            }
         }
     }
 
