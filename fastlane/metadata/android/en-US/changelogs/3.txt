@@ -1,0 +1,7 @@
+SilentAlarm 2.2
+- More reliable alarm playback: fixed race conditions in the playback event loop
+- Improved keep-alive and service release handling
+- Refactored privileged layer and made weekday toggles atomic
+- Clarified Do Not Disturb audio behavior
+- Updated dependencies and build toolchain (Android 37.1)
+- CI now signs all in-repository builds

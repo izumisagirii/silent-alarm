@@ -1,0 +1,8 @@
+SilentAlarm 2.1
+- Earphone-only alarm routing for wired, Bluetooth, and USB headsets
+- Multi-alarm support with one-shot and recurring schedules
+- Separate earphone and speaker volume per alarm
+- Alarm timeout with stop or fallback; vibrate-only or speaker fallback when no earphones are connected
+- Custom ringtone selection, persisted across reboots
+- Notification keep-alive and optional Shizuku/root watchdog
+- Quick Settings tile, per-alarm timezone, search, 30+ languages
