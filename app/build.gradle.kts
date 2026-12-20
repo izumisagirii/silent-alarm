@@ -15,8 +15,8 @@ android {
         applicationId = "com.electrowiz.silentalarm"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "2.2"
+        versionCode = 4
+        versionName = "2.2.1"
 
         // arm64 only for release-size savings: the sole native library
         // (Compose graphics path) is ~10 KB, and x86_64 is only for emulators.

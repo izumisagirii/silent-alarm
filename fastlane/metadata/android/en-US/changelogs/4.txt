@@ -1,0 +1,3 @@
+SilentAlarm 2.2.1
+- Fixed keep-alive housekeeping being able to stop an active alarm session
+- Updated AndroidX Core
