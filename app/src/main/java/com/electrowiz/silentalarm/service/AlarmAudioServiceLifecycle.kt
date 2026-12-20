@@ -67,7 +67,9 @@ internal suspend fun AlarmAudioService.handlePostAlarm(alarmId: String?) {
         Log.i(TAG, "One-shot alarm '$alarmId' auto-disabled")
     } else {
         scheduler.scheduleOne(alarm)
-        keepAliveController.syncAsync(true)
+        // Keep-alive is reconciled by transitionToIdle when the session ends.
+        // Syncing from here can run while the winning trigger is still queued,
+        // and the idle-stop it issues would race the session start.
         Log.i(TAG, "Recurring alarm '$alarmId' re-scheduled")
     }
 }

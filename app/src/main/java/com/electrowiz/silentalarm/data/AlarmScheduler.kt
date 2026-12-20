@@ -64,7 +64,7 @@ class AlarmScheduler(private val context: Context) {
         /** Action for a test/instant alarm fire. */
         const val ACTION_TEST_ALARM = "com.electrowiz.silentalarm.ACTION_TEST_ALARM"
 
-        /** Action that stops active playback and/or the idle foreground service. */
+        /** Action that stops active playback (user stop from notification or UI). */
         const val ACTION_STOP_ALARM = "com.electrowiz.silentalarm.ACTION_STOP_ALARM"
 
         /** Action that snoozes active playback for [SNOOZE_DURATION_MS]. */

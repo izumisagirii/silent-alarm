@@ -208,6 +208,17 @@ class AlarmAudioService : Service() {
      * and leave the alarm dead until the app is opened again.
      */
     internal var sessionToken = 0L
+
+    /**
+     * Dispatched handlers (trigger, snooze, snooze-expiry, recovery, stop)
+     * that have claimed the service but not finished their lock section.
+     * Between `onStartCommand` and [handleTrigger] setting [PlaybackState.Ringing]
+     * a trigger has claimed the session token while [playbackActive] is still
+     * false; the internal idle-stop path must treat that window as busy.
+     * Main-thread only.
+     */
+    private var pendingDispatches = 0
+
     internal val previousVolumes = mutableMapOf<Int, Int>()
     internal var state: PlaybackState = PlaybackState.Idle
     /** Resolved playback mode of the current ring session (drives the notification text). */
@@ -263,7 +274,7 @@ class AlarmAudioService : Service() {
                 claimSession()
                 // Manual stop — no "alarm stopped" notification. That one is
                 // reserved for alarms the user missed (auto-timeout).
-                serviceScope.launch { playbackMutex.withLock { handleStop(notifyStopped = false) } }
+                launchDispatch { handleStop(notifyStopped = false) }
             }
 
             AlarmScheduler.ACTION_ALARM_TRIGGER,
@@ -272,7 +283,7 @@ class AlarmAudioService : Service() {
             }
 
             AlarmScheduler.ACTION_SNOOZE_ALARM -> {
-                serviceScope.launch { playbackMutex.withLock { handleSnooze() } }
+                launchDispatch { handleSnooze() }
             }
 
             AlarmScheduler.ACTION_SNOOZE_EXPIRED -> {
@@ -280,15 +291,27 @@ class AlarmAudioService : Service() {
                     startRinging(alarmId, reRing = true, runPostAlarm = false)
                 } else {
                     val token = claimSession()
-                    serviceScope.launch { playbackMutex.withLock { handleSnoozeExpired(token) } }
+                    launchDispatch { handleSnoozeExpired(token) }
+                }
+            }
+
+            KeepAliveController.ACTION_STOP_IDLE -> {
+                // Internal housekeeping: stop only a genuinely idle service.
+                // Never claim the session token, cancel snooze/resume state, or
+                // touch a ringing/snoozing/queued-trigger session — the
+                // session's own transitionToIdle settles keep-alive afterwards.
+                if (state == PlaybackState.Idle && pendingDispatches == 0) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
                 }
             }
 
             else -> {
                 // KEEP_ALIVE (recovery heartbeat) or a sticky restart with no intent.
-                if (state != PlaybackState.Idle) {
-                    // Ringing/snoozing — leave the notification untouched and
-                    // only re-arm the recovery alarm.
+                if (state != PlaybackState.Idle || pendingDispatches > 0) {
+                    // Ringing/snoozing, or a trigger has already been dispatched
+                    // and is about to take over — leave the notification
+                    // untouched and only re-arm the recovery alarm.
                     keepAliveController.scheduleRecovery()
                 } else if (idleRefreshJob?.isActive == true) {
                     // Routine heartbeat while the idle FGS is already up:
@@ -308,14 +331,12 @@ class AlarmAudioService : Service() {
                     // snoozing, the AlarmManager-backed snooze-expiry alarm is
                     // still armed and must be left alone so it can resume
                     // ringing. An explicit stop/snooze cancels it instead.
-                    serviceScope.launch {
-                        playbackMutex.withLock {
-                            // Re-check inside the lock: a trigger may have
-                            // started while this coroutine was queued, and it
-                            // must not tear down the ringing session.
-                            if (state == PlaybackState.Idle && token == sessionToken) {
-                                recoverInterruptedRingOrIdle(token)
-                            }
+                    launchDispatch {
+                        // Re-check inside the lock: a trigger may have started
+                        // while this coroutine was queued, and it must not tear
+                        // down the ringing session.
+                        if (state == PlaybackState.Idle && token == sessionToken) {
+                            recoverInterruptedRingOrIdle(token)
                         }
                     }
                 }
@@ -368,8 +389,25 @@ class AlarmAudioService : Service() {
         idleRefreshJob?.cancel(); idleRefreshJob = null
         postActiveNotification(null)
         val token = claimSession()
-        triggerJob = serviceScope.launch {
-            playbackMutex.withLock { handleTrigger(alarmId, reRing, runPostAlarm, token) }
+        triggerJob = launchDispatch {
+            handleTrigger(alarmId, reRing, runPostAlarm, token)
+        }
+    }
+
+    /**
+     * Run an alarm-event handler on the playback mutex. [pendingDispatches] is
+     * incremented synchronously on the main thread, before the coroutine is
+     * queued, so an idle-stop request cannot mistake the gap before the
+     * handler runs for an idle service.
+     */
+    private fun launchDispatch(block: suspend () -> Unit): Job {
+        pendingDispatches++
+        return serviceScope.launch {
+            try {
+                playbackMutex.withLock { block() }
+            } finally {
+                pendingDispatches--
+            }
         }
     }
 
@@ -435,6 +473,15 @@ class AlarmAudioService : Service() {
         // this point resumes the same alarm. Test alarms (null id) are not
         // restored after a process restart.
         persistResumeSession(alarmId)
+
+        // A stop or newer trigger may have claimed the session while the
+        // DataStore write was suspended; it owns the session now (its handler
+        // settles the state). Only the bookkeeping is still ours.
+        if (token != sessionToken) {
+            Log.i(TAG, "Trigger for '$alarmId' superseded before ringing — running bookkeeping only")
+            if (runPostAlarm && alarmId != null) runPostAlarm(alarmId)
+            return
+        }
 
         // A concurrent trigger (two alarms at the same minute, or Test during a
         // real alarm) must not leave the previous audio/vibration session running.

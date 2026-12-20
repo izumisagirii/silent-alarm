@@ -43,6 +43,13 @@ class KeepAliveController private constructor(context: Context) {
         /** Action on [AlarmAudioService] that restarts the idle keep-alive. */
         const val ACTION_KEEP_ALIVE = "com.electrowiz.silentalarm.ACTION_KEEP_ALIVE"
 
+        /**
+         * Internal action asking the service to stop itself only while it is
+         * truly idle. Distinct from [AlarmScheduler.ACTION_STOP_ALARM] so
+         * housekeeping can never claim the playback session token.
+         */
+        const val ACTION_STOP_IDLE = "com.electrowiz.silentalarm.ACTION_STOP_IDLE"
+
         private const val RECOVERY_REQUEST_CODE = 8001
 
         /**
@@ -239,14 +246,16 @@ class KeepAliveController private constructor(context: Context) {
 
     /**
      * Ask the idle service to stop itself — but never interrupt a ringing or
-     * snoozing session, and never spawn a new service just to stop it.
+     * snoozing session (or a trigger that was already dispatched), and never
+     * spawn a new service just to stop it. Uses [ACTION_STOP_IDLE] rather than
+     * a user stop so this housekeeping can never claim the playback session.
      */
     private fun stopIdleServiceIfIdle() {
         if (!AlarmAudioService.serviceAlive.value || AlarmAudioService.playbackActive.value) {
             return
         }
         val intent = Intent(appContext, AlarmAudioService::class.java).apply {
-            action = AlarmScheduler.ACTION_STOP_ALARM
+            action = ACTION_STOP_IDLE
         }
         runCatching { appContext.startService(intent) }
             .onFailure { Log.w(TAG, "Stop intent not delivered", it) }
