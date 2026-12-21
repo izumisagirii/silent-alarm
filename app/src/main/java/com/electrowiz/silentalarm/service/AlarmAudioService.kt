@@ -38,6 +38,7 @@ import kotlinx.coroutines.withContext
  * - [AlarmScheduler.ACTION_ALARM_TRIGGER] — scheduled alarm from AlarmManager
  * - [AlarmScheduler.ACTION_TEST_ALARM] — instant test fire from UI button
  * - [KeepAliveController.ACTION_KEEP_ALIVE] — background recovery alarm
+ * - [KeepAliveController.ACTION_WATCHDOG_REVIVE] — root watchdog revival
  * - [AlarmScheduler.ACTION_STOP_ALARM] — stop from notification action or UI button
  * - [AlarmScheduler.ACTION_SNOOZE_ALARM] — snooze from notification swipe or button
  * - [AlarmScheduler.ACTION_SNOOZE_EXPIRED] — snooze delay elapsed, resume ringing
@@ -295,6 +296,18 @@ class AlarmAudioService : Service() {
                 }
             }
 
+            KeepAliveController.ACTION_WATCHDOG_REVIVE -> {
+                // Revived by the root watchdog. The loop only fires while
+                // notification keep-alive is on or a ring was interrupted, so
+                // an idle placeholder here either stays (keep-alive) or is
+                // replaced by the active notification within milliseconds
+                // (ring resume). Post it synchronously to meet the 5s FGS
+                // deadline before dispatching.
+                startForegroundCompat(notifications.buildIdleNotification(emptyList()))
+                val token = sessionToken
+                launchDispatch { handleWatchdogRevive(token) }
+            }
+
             KeepAliveController.ACTION_STOP_IDLE -> {
                 // Internal housekeeping: stop only a genuinely idle service.
                 // Never claim the session token, cancel snooze/resume state, or
@@ -535,6 +548,69 @@ class AlarmAudioService : Service() {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to persist interrupted-ring session", e)
+        }
+    }
+
+    /**
+     * Called from the watchdog revival path while the mutex is held.
+     *
+     * A force-stop (or an aggressive ROM cleanup) makes AlarmManager drop every
+     * alarm of this package, while the definitions stay in DataStore. While
+     * idle, reconcile restores them; the alarm about to resume ringing is left
+     * to its own post-alarm bookkeeping. Then the normal recovery path resumes
+     * an interrupted ring or settles into idle keep-alive.
+     *
+     * @param token session token captured when the revival was dispatched.
+     */
+    private suspend fun handleWatchdogRevive(token: Long) {
+        if (token != sessionToken) return
+        if (state == PlaybackState.Idle) {
+            reconcileAlarmsForRevive()
+        }
+        recoverInterruptedRingOrIdle(token)
+    }
+
+    /**
+     * Re-arm every enabled alarm from DataStore. Idempotent — the same
+     * [AlarmScheduler.reconcile] the boot receiver uses. Only called while
+     * idle: reconciling during a ring/snooze could re-arm a one-shot alarm for
+     * tomorrow or race the session's post-alarm scheduling.
+     */
+    private suspend fun reconcileAlarmsForRevive() {
+        val pendingId = try {
+            preferences.pendingResumeAlarmId()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read pending resume alarm before reconcile", e)
+            null
+        }?.takeIf { it.isNotBlank() }
+
+        try {
+            val alarms = preferences.getAlarms().first()
+            // The alarm that is about to resume ringing is excluded: its
+            // post-alarm bookkeeping schedules or cancels it.
+            val toReconcile = if (pendingId != null) {
+                alarms.filter { it.id != pendingId }
+            } else {
+                alarms
+            }
+            // stopServiceWhenDisabled = false: this runs in a live service, and
+            // transitionToIdle settles the no-enabled-alarm case afterwards.
+            scheduler.reconcile(toReconcile, stopServiceWhenDisabled = false)
+            AlarmDiagnostics.log(
+                this,
+                "watchdog_revive",
+                mapOf(
+                    "pending_resume" to (pendingId != null),
+                    "alarm_count" to alarms.size,
+                    "enabled_alarm_count" to alarms.count { it.enabled }
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Alarm reconcile on watchdog revive failed", e)
         }
     }
 

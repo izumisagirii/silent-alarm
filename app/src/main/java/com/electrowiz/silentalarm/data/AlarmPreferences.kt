@@ -10,9 +10,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.electrowiz.silentalarm.keepalive.WatchdogMarkers
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -210,6 +213,7 @@ class AlarmPreferences(private val context: Context) {
      * Since schema 2, alarms without a valid timeZoneId are dropped.
      */
     suspend fun migrateOrReset() {
+        var clearedResume = false
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.SCHEMA_VERSION] ?: 0
             if (current >= SCHEMA_VERSION) {
@@ -231,6 +235,14 @@ class AlarmPreferences(private val context: Context) {
             prefs.remove(Keys.ALARMS_JSON)
             prefs.remove(Keys.RESUME_ALARM_ID)
             prefs[Keys.SCHEMA_VERSION] = SCHEMA_VERSION
+            clearedResume = true
+        }
+        // The watchdog reads this marker file instead of DataStore; keep it in
+        // sync when migration cleared the resume key directly.
+        if (clearedResume) {
+            withContext(Dispatchers.IO) {
+                WatchdogMarkers.set(context, WatchdogMarkers.RING_RESUME, false)
+            }
         }
     }
 
@@ -415,6 +427,11 @@ class AlarmPreferences(private val context: Context) {
             } else {
                 prefs[Keys.RESUME_ALARM_ID] = alarmId
             }
+        }
+        // Mirror the key into a plain file so the root watchdog loop (a shell
+        // script that cannot read DataStore) knows a ring must be resumed.
+        withContext(Dispatchers.IO) {
+            WatchdogMarkers.set(context, WatchdogMarkers.RING_RESUME, !alarmId.isNullOrBlank())
         }
     }
 

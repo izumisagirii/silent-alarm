@@ -30,6 +30,9 @@ import kotlin.coroutines.cancellation.CancellationException
  *   after the process is killed.
  * - **Privileged watchdog** ([AlarmPreferences.privilegedEnabled]) — a shell
  *   loop under Shizuku/root UID that restarts the service if the process dies.
+ *   The loop is gated by [WatchdogMarkers]: it only revives the process while
+ *   the idle keep-alive should be running or a ringing session was interrupted
+ *   by process death, so it never spins on a keep-alive-less configuration.
  *
  * Neither layer depends on the other, and the core alarm scheduler never
  * depends on this class. Watchdog is deliberately simple: one marker string
@@ -49,6 +52,13 @@ class KeepAliveController private constructor(context: Context) {
          * housekeeping can never claim the playback session token.
          */
         const val ACTION_STOP_IDLE = "com.electrowiz.silentalarm.ACTION_STOP_IDLE"
+
+        /**
+         * Action sent by the root watchdog when it revives the process. The
+         * service restores alarms that a force-stop may have wiped and then
+         * resumes an interrupted ring or settles into idle keep-alive.
+         */
+        const val ACTION_WATCHDOG_REVIVE = "com.electrowiz.silentalarm.ACTION_WATCHDOG_REVIVE"
 
         private const val RECOVERY_REQUEST_CODE = 8001
 
@@ -147,6 +157,14 @@ class KeepAliveController private constructor(context: Context) {
 
     private suspend fun syncKeepAlive(hasEnabledAlarms: Boolean, startServiceNow: Boolean) {
         val keepAlive = preferences.keepAliveEnabled.first()
+        // Mirror the idle-FGS precondition for the root watchdog loop; without
+        // it the loop would revive the process only for the service to stop
+        // itself immediately (a pointless cold start every few minutes).
+        WatchdogMarkers.set(
+            appContext,
+            WatchdogMarkers.KEEP_ALIVE,
+            keepAlive && hasEnabledAlarms
+        )
         if (keepAlive && hasEnabledAlarms) {
             if (startServiceNow) startIdleService()
             scheduleRecovery(if (startServiceNow) RECOVERY_INTERVAL_MS else BOOT_RECOVERY_DELAY_MS)
@@ -303,12 +321,18 @@ class KeepAliveController private constructor(context: Context) {
         val pkg = appContext.packageName
         val marker = "SILENTALARM_WD_$pkg"
         val safePattern = "[" + marker.first() + "]" + marker.substring(1)
-        val startCmd = "am start-foreground-service $pkg/.service.AlarmAudioService"
+        val filesDir = appContext.filesDir.absolutePath
+        val startCmd = "am start-foreground-service -n $pkg/.service.AlarmAudioService " +
+                "-a $ACTION_WATCHDOG_REVIVE"
         val script = buildString {
             append("nohup sh -c '")
             append("MARKER=$marker; ")
             append("while true; do ")
-            append("if ! pidof $pkg >/dev/null 2>&1; then $startCmd; fi; ")
+            append("if ! pidof $pkg >/dev/null 2>&1; then ")
+            append("if [ -f $filesDir/${WatchdogMarkers.KEEP_ALIVE} ] || ")
+            append("[ -f $filesDir/${WatchdogMarkers.RING_RESUME} ]; then ")
+            append("$startCmd; ")
+            append("fi; fi; ")
             append("sleep $WATCHDOG_INTERVAL_SEC; ")
             append("done' >/dev/null 2>&1 &")
         }
