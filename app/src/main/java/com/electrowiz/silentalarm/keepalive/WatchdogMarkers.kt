@@ -20,9 +20,11 @@ internal object WatchdogMarkers {
     const val RING_RESUME = "ring_resume"
 
     fun set(context: Context, name: String, present: Boolean) {
-        runCatching {
+        try {
             val file = File(context.applicationContext.filesDir, name)
             if (present) file.writeText("1") else file.delete()
+        } catch (_: Exception) {
+            // Best-effort: a failed marker write must never crash the caller.
         }
     }
 }
