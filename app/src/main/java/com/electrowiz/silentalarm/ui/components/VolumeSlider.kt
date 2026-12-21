@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,7 +37,15 @@ fun VolumeSlider(
     displayText: (Int) -> String = { "$it%" }
 ) {
     var pending by remember(label) { mutableStateOf(value) }
-    LaunchedEffect(value) { pending = value }
+    val sliderState = rememberSliderState(
+        value = value.toFloat(),
+        steps = 0,
+        trackRange = valueRange
+    )
+    LaunchedEffect(value) {
+        pending = value
+        sliderState.value = value.toFloat()
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -49,11 +58,13 @@ fun VolumeSlider(
                 color = MaterialTheme.colorScheme.primary)
         }
         Slider(
-            value = pending.toFloat(),
-            onValueChange = { pending = it.roundToInt() },
+            state = sliderState,
+            onValueChange = {
+                val rounded = it.roundToInt()
+                pending = rounded
+                sliderState.value = rounded.toFloat()
+            },
             onValueChangeFinished = { onValueChange(pending) },
-            valueRange = valueRange,
-            steps = 0,
             modifier = Modifier.fillMaxWidth()
         )
     }

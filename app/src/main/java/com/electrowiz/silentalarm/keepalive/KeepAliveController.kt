@@ -295,14 +295,15 @@ class KeepAliveController private constructor(context: Context) {
         // watchdog is not started there instead of failing silently every 20 s.
         val rootShell = if (shell != null && shell.runsAsRoot()) shell else null
         watchdogMutex.withLock {
-            val shouldRun = privileged && hasEnabledAlarms && rootShell != null
-            if (shouldRun && !watchdogRunning && rootShell != null) {
-                watchdogRunning = startWatchdogLocked(rootShell)
-            } else if (!shouldRun && watchdogRunning) {
+            if (rootShell != null && privileged && hasEnabledAlarms) {
+                if (!watchdogRunning) {
+                    watchdogRunning = startWatchdogLocked(rootShell)
+                }
+            } else if (watchdogRunning) {
                 // Only clear the flag when pkill actually succeeded (or there
                 // was no way to run it); otherwise a future sync must retry.
                 watchdogRunning = !stopWatchdogLocked(shell)
-            } else if (privileged && hasEnabledAlarms && shell != null && rootShell == null) {
+            } else if (privileged && hasEnabledAlarms && shell != null) {
                 Log.i(TAG, "Watchdog skipped — privileged backend does not run as root")
                 AlarmDiagnostics.log(
                     appContext,

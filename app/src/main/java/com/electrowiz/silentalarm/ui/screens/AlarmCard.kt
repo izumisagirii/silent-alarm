@@ -129,8 +129,10 @@ internal fun AlarmCard(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(
                             onClick = {
-                                runCatching {
+                                try {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                } catch (_: Exception) {
+                                    // Haptics are optional.
                                 }
                                 onDelete()
                             },

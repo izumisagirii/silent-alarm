@@ -115,7 +115,13 @@ internal fun AlarmAudioService.registerAudioBecomingNoisy() {
 }
 
 internal fun AlarmAudioService.unregisterAudioBecomingNoisy() {
-    noisyReceiver?.let { runCatching { unregisterReceiver(it) } }
+    noisyReceiver?.let {
+        try {
+            unregisterReceiver(it)
+        } catch (_: Exception) {
+            // Receiver may already be unregistered.
+        }
+    }
     noisyReceiver = null
 }
 
@@ -573,9 +579,9 @@ internal fun AlarmAudioService.releaseMediaPlayer() {
     mediaPlayer = null
     pausedByFocusLoss = false
     if (player != null) {
-        runCatching { player.stop() }
-        runCatching { player.reset() }
-        runCatching { player.release() }
+        try { player.stop() } catch (_: Exception) { /* already stopped */ }
+        try { player.reset() } catch (_: Exception) { /* already reset */ }
+        try { player.release() } catch (_: Exception) { /* already released */ }
     }
 }
 

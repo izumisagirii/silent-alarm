@@ -280,8 +280,10 @@ class ShizukuShell internal constructor(context: Context) : PrivilegedShell {
             fun cleanup(remove: Boolean) {
                 val conn = connection ?: return
                 connection = null
-                runCatching {
+                try {
                     Shizuku.unbindUserService(shellServiceArgs, conn, remove)
+                } catch (_: Exception) {
+                    // Best-effort unbind; the service may already be gone.
                 }
             }
 

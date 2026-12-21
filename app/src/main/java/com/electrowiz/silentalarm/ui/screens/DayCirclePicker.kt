@@ -99,7 +99,11 @@ private fun DayCircle(
 
     Surface(
         onClick = {
-            runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+            try {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            } catch (_: Exception) {
+                // Haptics are optional.
+            }
             onClick()
         },
         interactionSource = interactionSource,

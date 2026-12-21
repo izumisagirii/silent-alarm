@@ -251,7 +251,11 @@ private fun fetchLatestRelease(context: Context, apiUrl: String): ReleaseStatus 
             context.getString(R.string.update_error_format, e.message ?: "")
         )
     } finally {
-        runCatching { connection.disconnect() }
+        try {
+            connection.disconnect()
+        } catch (_: Exception) {
+            // Best-effort disconnect.
+        }
     }
 }
 // ── Version helpers ─────────────────────────────────────────────────────────

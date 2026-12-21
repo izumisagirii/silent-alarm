@@ -36,7 +36,7 @@ object AlarmDiagnostics {
         val timestamp = System.currentTimeMillis()
         val sequence = eventSequence.incrementAndGet()
         executor.execute {
-            runCatching {
+            try {
                 synchronized(fileLock) {
                     val logFile = logFile(appContext)
                     logFile.parentFile?.mkdirs()
@@ -46,6 +46,8 @@ object AlarmDiagnostics {
                         lastPruneAt = timestamp
                     }
                 }
+            } catch (_: Exception) {
+                // Best-effort diagnostics: never let a log write crash the app.
             }
         }
     }

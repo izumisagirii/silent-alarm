@@ -648,7 +648,7 @@ class AlarmAudioService : Service() {
         }
 
         if (canResume) {
-            val id = pendingId ?: return
+            val id = pendingId
             Log.i(TAG, "Resuming interrupted ringing session for '$id'")
             postActiveNotification(null)
             handleTrigger(id, reRing = true, runPostAlarm = true, token = claimSession())
@@ -829,7 +829,11 @@ class AlarmAudioService : Service() {
         } catch (e: Exception) {
             // Last-resort teardown: never leave the ringing notification up.
             Log.e(TAG, "Idle transition failed — force-stopping", e)
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Exception) {
+                // Last-resort teardown; nothing more we can do here.
+            }
             stopSelf()
         }
     }

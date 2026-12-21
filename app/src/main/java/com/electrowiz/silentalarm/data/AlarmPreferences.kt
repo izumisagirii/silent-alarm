@@ -373,11 +373,13 @@ class AlarmPreferences(private val context: Context) {
             // Persisted grants are a capped per-app quota. Leaking one per
             // change eventually makes takePersistableUriPermission throw for
             // the new URI, and the ringtone then stops working after a reboot.
-            runCatching {
+            try {
                 context.contentResolver.releasePersistableUriPermission(
                     previous.toUri(),
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
+            } catch (_: Exception) {
+                // The grant may already be gone; nothing to release.
             }
         }
         context.dataStore.edit { prefs ->
