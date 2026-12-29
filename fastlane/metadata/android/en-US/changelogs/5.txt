@@ -1,0 +1,3 @@
+SilentAlarm 2.3
+- Hardened root watchdog: only runs when alarms exist and self-heals alarms on device revive
+- CI: PRs now build unsigned; signing and release permissions scoped to trusted pushes and tags
